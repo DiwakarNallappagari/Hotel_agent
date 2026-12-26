@@ -315,6 +315,48 @@ class AssignmentTests(unittest.TestCase):
 
 
 class NoticeTests(unittest.TestCase):
+    def test_vertical_stack_notice_blocks_room_202_for_new_arrivals(self):
+        notices = {}
+        hotel_agent.handle_notice(
+            {
+                "text": (
+                    "Water is coming through the ceiling of room 302. "
+                    "The rooms directly above and below it, on every "
+                    "floor, must stay empty today."
+                )
+            },
+            notices,
+            occurred_at="14:09",
+        )
+        pending = {"B1": {"booking_id": "B1"}}
+        bookings = {
+            "B1": {
+                "booking_id": "B1",
+                "room_type": "single",
+                "status": "expected",
+            }
+        }
+        rooms = [
+            {"room": 202, "floor": 2, "type": "single", "clean": True},
+            {"room": 203, "floor": 2, "type": "single", "clean": True},
+        ]
+
+        with (
+            patch.object(hotel_agent, "action") as action,
+            patch.object(hotel_agent, "get_rooms", return_value=rooms),
+        ):
+            hotel_agent.assign_guests(
+                pending,
+                bookings,
+                rooms,
+                notices,
+                set(),
+                {},
+                hotel_minutes=16 * 60 + 50,
+            )
+
+        self.assertEqual(action.call_args.args[1]["room"], 203)
+
     def test_stale_booking_data_does_not_move_notice_guest_twice(self):
         booking = {
             "booking_id": "B1",
@@ -657,6 +699,43 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(payload["topics"], ["refund"])
         self.assertTrue(payload["escalate"])
         self.assertIn("only the manager", payload["text"].lower())
+
+
+class EventBacklogTests(unittest.TestCase):
+    def test_process_events_drains_a_2000_event_backlog_without_skipping(self):
+        total_events = 2000
+
+        def event_page(_method, path, _body=None):
+            cursor = int(path.split("=")[1])
+            end = min(cursor + 50, total_events)
+            events = [
+                {
+                    "event_id": event_id,
+                    "type": "booking.created",
+                    "data": {"booking_id": f"B{event_id}"},
+                }
+                for event_id in range(cursor + 1, end + 1)
+            ]
+            return {"events": events, "next": end}
+
+        cursor = 0
+        bookings = {}
+        with (
+            patch.object(hotel_agent, "api", side_effect=event_page),
+            patch.object(hotel_agent.log, "info"),
+        ):
+            for _ in range(total_events // 500):
+                cursor = hotel_agent.process_events(
+                    cursor,
+                    {},
+                    {},
+                    {},
+                    set(),
+                    bookings,
+                )
+
+        self.assertEqual(cursor, total_events)
+        self.assertEqual(len(bookings), total_events)
 
 
 if __name__ == "__main__":

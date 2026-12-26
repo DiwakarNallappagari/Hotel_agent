@@ -1654,6 +1654,7 @@ def main():
 
     log.info("=" * 55)
     log.info("HOTEL AGENT STARTED")
+    log.info("Running script: %s", os.path.abspath(__file__))
     log.info("=" * 55)
 
     while True:
