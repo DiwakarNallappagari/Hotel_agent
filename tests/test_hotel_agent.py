@@ -313,6 +313,29 @@ class AssignmentTests(unittest.TestCase):
         self.assertEqual(bookings["B1"]["room"], 201)
         self.assertEqual(bookings["B1"]["status"], "in_house")
 
+    def test_assignment_prioritizes_family_before_single_guests(self):
+        pending = {
+            "B1": {"booking_id": "B1"},
+            "B2": {"booking_id": "B2"},
+        }
+        bookings = {
+            "B1": {"booking_id": "B1", "room_type": "single", "guest": "Single"},
+            "B2": {"booking_id": "B2", "room_type": "family", "guest": "Family"},
+        }
+        rooms = [
+            {"room": 105, "floor": 1, "type": "family", "clean": True},
+            {"room": 101, "floor": 1, "type": "single", "clean": True},
+        ]
+
+        with (
+            patch.object(hotel_agent, "action", return_value={"ok": True}) as action,
+            patch.object(hotel_agent, "get_rooms", return_value=rooms),
+        ):
+            hotel_agent.assign_guests(pending, bookings, rooms, {}, set(), {})
+
+        self.assertEqual(action.call_args_list[0].args[1]["booking_id"], "B2")
+        self.assertEqual(action.call_args_list[0].args[1]["room"], 105)
+
 
 class NoticeTests(unittest.TestCase):
     def test_vertical_stack_notice_blocks_room_202_for_new_arrivals(self):
@@ -460,6 +483,126 @@ class NoticeTests(unittest.TestCase):
             expected,
         )
 
+    def test_notice_for_neighboring_floors_expands_the_room_stack(self):
+        text = (
+            "The room directly above and the room directly below 202 "
+            "must be kept clear."
+        )
+        self.assertEqual(
+            hotel_agent.extract_notice_rooms(text),
+            {"102", "202", "302"},
+        )
+
+    def test_full_day_notice_does_not_expire_after_its_deadline(self):
+        text = (
+            "Please relocate guests from room 202. It must be empty at "
+            "16:51 and stay empty for one hour. Keep it empty for the rest "
+            "of today."
+        )
+        notices = {}
+
+        hotel_agent.handle_notice(
+            {"text": text},
+            notices,
+            occurred_at="14:00",
+        )
+
+        self.assertEqual(
+            hotel_agent.blocked_rooms(notices, hotel_minutes=20 * 60 + 30),
+            {"202"},
+        )
+        pending = {"B2": {"booking_id": "B2"}}
+        bookings = {
+            "B2": {
+                "booking_id": "B2",
+                "room_type": "single",
+            }
+        }
+        rooms = [
+            {"room": 202, "floor": 2, "type": "single", "clean": True},
+            {"room": 203, "floor": 2, "type": "single", "clean": True},
+        ]
+
+        with (
+            patch.object(hotel_agent, "action") as action,
+            patch.object(hotel_agent, "get_rooms", return_value=rooms),
+        ):
+            hotel_agent.assign_guests(
+                pending,
+                bookings,
+                rooms,
+                notices,
+                set(),
+                {},
+                hotel_minutes=20 * 60 + 30,
+            )
+
+        self.assertEqual(action.call_args.args[1]["room"], 203)
+
+    def test_one_hour_notice_does_not_become_full_day_for_occurring_today(self):
+        self.assertEqual(
+            hotel_agent.parse_notice_end_minutes(
+                "Room 202 must be empty at 16:00 and stay that way "
+                "for one hour today."
+            ),
+            17 * 60,
+        )
+
+    def test_notice_move_uses_actual_occupancy_when_booking_room_is_stale(self):
+        booking = {
+            "booking_id": "B1",
+            "guest": "Guest",
+            "status": "expected",
+            "room": 201,
+            "room_type": "single",
+        }
+        rooms = [
+            {
+                "room": 201,
+                "floor": 2,
+                "type": "single",
+                "occupied_by": None,
+                "clean": False,
+            },
+            {
+                "room": 202,
+                "floor": 2,
+                "type": "single",
+                "occupied_by": "Guest",
+                "clean": True,
+            },
+            {
+                "room": 203,
+                "floor": 2,
+                "type": "single",
+                "occupied_by": None,
+                "clean": True,
+            },
+        ]
+        notices = {
+            "N1": {
+                "rooms": {"202"},
+                "moved": set(),
+                "move_existing": True,
+            }
+        }
+
+        with (
+            patch.object(hotel_agent, "action", return_value={"ok": True}) as action,
+            patch.object(hotel_agent, "get_rooms", return_value=rooms),
+        ):
+            hotel_agent.move_notice_guests(
+                {"B1": booking},
+                rooms,
+                notices,
+            )
+
+        action.assert_called_once_with("/assign", {
+            "booking_id": "B1",
+            "room": 203,
+        })
+        self.assertEqual(booking["room"], 203)
+
 
 class RepairTests(unittest.TestCase):
     def test_safety_repairs_are_dispatched_before_older_routine_repairs(self):
@@ -490,6 +633,30 @@ class RepairTests(unittest.TestCase):
             for call in action.call_args_list
         ]
         self.assertEqual(dispatched_rooms, [202, 201])
+
+    def test_repair_targets_the_guest_current_room_after_a_move(self):
+        bookings = {
+            "B1": {
+                "booking_id": "B1",
+                "room": 304,
+            }
+        }
+        repair_requests = {
+            "M1": {
+                "booking_id": "B1",
+                "_room": 302,
+                "text": "The shower is broken.",
+            }
+        }
+
+        with patch.object(hotel_agent, "action", return_value={"ok": True}) as action:
+            hotel_agent.dispatch_repairs(
+                bookings,
+                repair_requests,
+                set(),
+            )
+
+        action.assert_called_once_with("/repair", {"room": 304})
 
 
 class MessageTests(unittest.TestCase):

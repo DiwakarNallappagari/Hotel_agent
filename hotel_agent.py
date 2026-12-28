@@ -843,15 +843,34 @@ def extract_notice_rooms(text):
             if 1 <= floor <= 4 and 1 <= unit <= 5:
                 rooms.add(str(num))
 
-    if re.search(
-        r"\b(?:above and below|directly above and below)\b"
-        r".{0,80}\b(?:every|each)\s+floor\b",
+    all_floors = bool(re.search(
+        r"\b(?:every|each|all)\s+floors?\b|"
+        r"\bon all floors\b|"
+        r"\bsame room on (?:every|each) floor\b",
         lower
-    ):
+    ))
+    above = bool(re.search(r"\b(?:directly\s+)?above\b", lower))
+    below = bool(re.search(r"\b(?:directly\s+)?below\b", lower))
+    same_stack = bool(re.search(
+        r"\b(?:same|corresponding|vertically aligned)\s+"
+        r"(?:room\s+)?(?:stack|column|floor)\b|"
+        r"\bsame room on (?:every|each|all) floors?\b",
+        lower
+    ))
+
+    if (above or below or same_stack) and rooms:
         for room in list(rooms):
-            _, unit = divmod(int(room), 100)
-            for floor in range(1, 5):
-                rooms.add(f"{floor}{unit:02d}")
+            floor, unit = divmod(int(room), 100)
+            floors = (
+                range(1, 5)
+                if all_floors or same_stack
+                else (
+                    ([floor + 1] if above and floor < 4 else [])
+                    + ([floor - 1] if below and floor > 1 else [])
+                )
+            )
+            for stack_floor in floors:
+                rooms.add(f"{stack_floor}{unit:02d}")
 
     # Only expand whole floors when no specific room numbers were given.
     if not rooms:
@@ -871,6 +890,21 @@ def extract_notice_rooms(text):
 
 def parse_notice_end_minutes(text, occurred_at=None):
     lower = text.lower()
+
+    full_day_state = re.search(
+        r"\b(?:all day|for the rest of (?:the )?day|"
+        r"for (?:the )?rest of today|"
+        r"for the remainder of (?:the )?day|"
+        r"for the remainder of today|throughout the day|"
+        r"until the end of (?:the )?day)\b|"
+        r"\b(?:empty|vacant|unoccupied|clear)\b.{0,18}\btoday\b|"
+        r"\b(?:stay|remain|keep|leave)\b.{0,40}\b"
+        r"(?:empty|vacant|unoccupied|clear)\b.{0,18}\btoday\b|"
+        r"\b(?:stay|remain)\s+that way\s+today\b",
+        lower
+    )
+    if full_day_state:
+        return None
 
     # Pattern: "between 17:00 and 18:00"
     between = re.search(
@@ -950,10 +984,12 @@ def handle_notice(data, notices, occurred_at=None):
 
     action_pattern = (
         r"empty|vacant|vacate|clean|evacuat|out of order|out of service|"
-        r"closed|shut|move\b.{0,30}\bout\b|need(?:s)? to be moved|"
-        r"must be moved|clear(?:ed)?|unusable|pipe|leak|flood|fumigat|"
+        r"closed|shut|move\b.{0,50}\b(?:out|away|elsewhere)\b|"
+        r"need(?:s)? to be moved|must be moved|relocat\w*|transfer\w*|"
+        r"reassign\w*|clear(?:ed)?|keep\b.{0,20}\b(?:clear|free|vacant|empty)\b|"
+        r"do not use|unusable|pipe|leak|flood|fumigat|"
         r"pest|paint|renov|inspect|reserv|block|unavailable|no guest|"
-        r"keep\b.{0,20}\bfree|no new (?:guest|arrival)"
+        r"no new (?:guest|arrival)"
     )
 
     if not re.search(action_pattern, text, re.I):
@@ -971,7 +1007,8 @@ def handle_notice(data, notices, occurred_at=None):
             re.I
         )
         and not re.search(
-            r"move|vacat|empty|evacuat|clear|out of (?:order|service)|"
+            r"move|relocat|transfer|reassign|vacat|empty|evacuat|clear|"
+            r"out of (?:order|service)|"
             r"closed|shut|flood|leak|pipe|unusable|fumigat",
             text,
             re.I
@@ -1047,18 +1084,30 @@ def move_notice_guests(
             continue
 
         current = str(booking.get("room") or "")
-        if not current:
-            continue
-
         current_room = lookup.get(current)
-        if not current_room or not current_room.get("occupied_by"):
-            continue
-
-        if booking.get("status") != "in_house":
-            guest = str(booking.get("guest") or "")
-            occ = str(current_room.get("occupied_by") or "")
-            if not (guest and occ and guest.lower() == occ.lower()):
+        current_matches_booking = bool(
+            current_room
+            and current_room.get("occupied_by")
+            and (
+                (
+                    booking.get("status") == "in_house"
+                    and not booking.get("guest")
+                )
+                or occupied_by_booking(current_room, bid, booking)
+            )
+        )
+        if not current_matches_booking:
+            current_room = next(
+                (
+                    room
+                    for room in rooms
+                    if occupied_by_booking(room, bid, booking)
+                ),
+                None
+            )
+            if not current_room:
                 continue
+            current = str(current_room.get("room") or "")
 
         applicable_notices = [
             notice
@@ -1178,18 +1227,14 @@ def occupied_by_booking(room, bid, booking):
 def room_helps_waiting_guest(room, pending, bookings):
     if not pending or not bookings:
         return False
-    try:
-        floor = int(room.get("floor") or int(str(room.get("room"))) // 100)
-    except (ValueError, TypeError):
-        return False
-    rank = RANK.get(str(room.get("type", "")).lower(), 0)
     for bid in pending:
         booking = bookings.get(bid)
         if not booking:
             continue
-        if rank < room_type_requirement(booking):
-            continue
-        if needs_step_free(booking) and floor != 1:
+        clean_room = dict(room)
+        clean_room["clean"] = True
+        clean_room["occupied_by"] = None
+        if choose_room(booking, [clean_room], set()) is None:
             continue
         return True
     return False
@@ -1304,7 +1349,7 @@ def dispatch_repairs(
 
         bid = str(data.get("booking_id") or "")
         booking = bookings.get(bid, {})
-        room = data.get("_room") or booking.get("room")
+        room = booking.get("room") or data.get("_room")
 
         if not room:
             text_match = re.search(
@@ -1504,7 +1549,8 @@ def assign_guests(
     ordered = sorted(
         list(pending),
         key=lambda bid: (
-            not needs_step_free(bookings.get(bid, {}))
+            0 if needs_step_free(bookings.get(bid, {})) else 1,
+            -room_type_requirement(bookings.get(bid, {})),
         )
     )
 
