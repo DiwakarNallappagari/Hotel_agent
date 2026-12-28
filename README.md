@@ -35,7 +35,7 @@ Run the local regression tests with:
 - Messages classified by keyword; safety replies and related repairs are prioritized, and refund and safety requests are escalated.
 - Event timestamps are logged so response and arrival deadlines can be checked against action times.
 - Cleaning and repair requests dispatched via the API; server determines resource availability.
-- Clear notices naming rooms that must be empty and clean cause occupants to be moved once and those rooms, including explicitly named vertical room stacks, to be reserved; ambiguous notices remain visible for manual review.
+- Clear notices naming rooms that must be empty and clean cause occupants to be moved once and those rooms, including explicitly named vertical room stacks, to be reserved. When a temporary notice expires, guests return to their original room only if it is available and still suits them; ambiguous notices remain visible for manual review.
 - No hosting or paid AI service required.
 
 Never commit `.env`, logs or `.venv` to GitHub. `.gitignore` excludes them.

@@ -1029,6 +1029,7 @@ def handle_notice(data, notices, occurred_at=None):
         "data": data,
         "clean_dispatched": set(),
         "moved": set(),
+        "original_rooms": {},
         "move_existing": not no_new_only,
         "end_minutes": end_minutes,
         "occurred_at": occurred_at,
@@ -1060,6 +1061,102 @@ def blocked_rooms(notices, hotel_minutes=None):
     return blocked
 
 
+def restore_notice_guests(
+    bookings,
+    rooms,
+    notices,
+    hotel_minutes=None,
+    move_targets=None
+):
+    blocked = blocked_rooms(notices, hotel_minutes)
+    lookup = room_map(rooms)
+
+    if move_targets is None:
+        move_targets = {}
+
+    for notice in notices.values():
+        if notice_is_active(notice, hotel_minutes):
+            continue
+
+        original_rooms = notice.get("original_rooms", {})
+        for bid, original in list(original_rooms.items()):
+            if any(
+                notice_is_active(active_notice, hotel_minutes)
+                and bid in active_notice.get("original_rooms", {})
+                for active_notice in notices.values()
+            ):
+                continue
+
+            booking = bookings.get(bid)
+            if not booking or booking.get("status") in (
+                "cancelled",
+                "checked_out",
+            ):
+                continue
+
+            current_room = next(
+                (
+                    room
+                    for room in rooms
+                    if occupied_by_booking(room, bid, booking)
+                ),
+                None
+            )
+            if not current_room and booking.get("status") == "in_house":
+                current_room = lookup.get(str(booking.get("room") or ""))
+                if current_room and not current_room.get("occupied_by"):
+                    current_room = None
+            if not current_room:
+                continue
+
+            if str(current_room.get("room")) == str(original):
+                original_rooms.pop(bid, None)
+                notice.get("moved", set()).discard(bid)
+                continue
+
+            target = lookup.get(str(original))
+            if (
+                not target
+                or str(original) in blocked
+                or choose_room(booking, [target], blocked) is None
+            ):
+                continue
+
+            try:
+                action("/assign", {
+                    "booking_id": booking["booking_id"],
+                    "room": target["room"],
+                })
+            except requests.RequestException:
+                log.warning(
+                    "Notice return delayed for booking %s",
+                    bid
+                )
+                rooms = get_rooms()
+                lookup = room_map(rooms)
+                target = lookup.get(str(original))
+                if not target or not occupied_by_booking(target, bid, booking):
+                    continue
+
+            booking["room"] = target["room"]
+            booking["status"] = "in_house"
+            move_targets.pop(bid, None)
+
+            for tracked_notice in notices.values():
+                tracked_notice.get("original_rooms", {}).pop(bid, None)
+                tracked_notice.get("moved", set()).discard(bid)
+
+            log.info(
+                "NOTICE RETURN: booking %s to original room %s",
+                bid,
+                original
+            )
+            rooms = get_rooms()
+            lookup = room_map(rooms)
+
+    return rooms
+
+
 def move_notice_guests(
     bookings,
     rooms,
@@ -1069,6 +1166,14 @@ def move_notice_guests(
 ):
 
     blocked = blocked_rooms(notices, hotel_minutes)
+
+    rooms = restore_notice_guests(
+        bookings,
+        rooms,
+        notices,
+        hotel_minutes=hotel_minutes,
+        move_targets=move_targets
+    )
 
     if not blocked:
         return rooms
@@ -1159,6 +1264,10 @@ def move_notice_guests(
 
             for notice in applicable_notices:
                 notice["moved"].add(bid)
+                notice.setdefault("original_rooms", {}).setdefault(
+                    bid,
+                    current
+                )
 
             rooms = get_rooms()
             lookup = room_map(rooms)
