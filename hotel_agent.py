@@ -1122,6 +1122,44 @@ def restore_notice_guests(
             ):
                 continue
 
+            current_room_copy = dict(current_room)
+            current_room_copy["occupied_by"] = None
+            current_room_copy["clean"] = True
+            current_room_copy["cleaner_inside"] = None
+            has_upcoming_room_need = False
+            for waiting_bid, waiting in bookings.items():
+                if (
+                    waiting_bid == bid
+                    or waiting.get("status") in (
+                        "cancelled",
+                        "checked_out",
+                        "in_house",
+                    )
+                    or waiting.get("room") not in (None, "")
+                    or hotel_minutes is None
+                ):
+                    continue
+
+                arrival = parse_hotel_minutes(
+                    waiting.get("arrival_time")
+                )
+                if arrival is None or arrival - hotel_minutes < 60:
+                    continue
+
+                if choose_room(waiting, rooms, blocked) is not None:
+                    continue
+
+                if choose_room(
+                    waiting,
+                    [current_room_copy],
+                    blocked
+                ) is not None:
+                    has_upcoming_room_need = True
+                    break
+
+            if not has_upcoming_room_need:
+                continue
+
             try:
                 action("/assign", {
                     "booking_id": booking["booking_id"],

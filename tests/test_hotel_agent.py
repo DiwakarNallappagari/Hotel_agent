@@ -603,7 +603,7 @@ class NoticeTests(unittest.TestCase):
         })
         self.assertEqual(booking["room"], 203)
 
-    def test_expired_notice_returns_guest_to_clean_original_room(self):
+    def test_expired_notice_returns_guest_for_upcoming_constrained_arrival(self):
         booking = {
             "booking_id": "B1",
             "guest": "Guest",
@@ -627,6 +627,17 @@ class NoticeTests(unittest.TestCase):
                 "clean": True,
             },
         ]
+        bookings = {
+            "B1": booking,
+            "B2": {
+                "booking_id": "B2",
+                "room_type": "family",
+                "comment": "My father uses a wheelchair.",
+                "status": "expected",
+                "room": None,
+                "arrival_time": "19:50",
+            },
+        }
         notices = {
             "N1": {
                 "rooms": {"305"},
@@ -642,7 +653,7 @@ class NoticeTests(unittest.TestCase):
             patch.object(hotel_agent, "get_rooms", return_value=rooms),
         ):
             hotel_agent.move_notice_guests(
-                {"B1": booking},
+                bookings,
                 rooms,
                 notices,
                 hotel_minutes=18 * 60,
@@ -655,12 +666,11 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(booking["room"], 305)
         self.assertNotIn("B1", notices["N1"]["original_rooms"])
 
-    def test_expired_notice_does_not_return_step_free_guest_upstairs(self):
+    def test_expired_notice_does_not_move_guest_without_upcoming_need(self):
         booking = {
             "booking_id": "B1",
             "guest": "Guest",
             "status": "in_house",
-            "step_free": True,
             "room": 105,
             "room_type": "family",
         }
@@ -693,6 +703,63 @@ class NoticeTests(unittest.TestCase):
         with patch.object(hotel_agent, "action") as action:
             hotel_agent.move_notice_guests(
                 {"B1": booking},
+                rooms,
+                notices,
+                hotel_minutes=18 * 60,
+            )
+
+        action.assert_not_called()
+        self.assertEqual(booking["room"], 105)
+
+    def test_expired_notice_does_not_return_step_free_guest_upstairs(self):
+        booking = {
+            "booking_id": "B1",
+            "guest": "Guest",
+            "status": "in_house",
+            "step_free": True,
+            "room": 105,
+            "room_type": "family",
+        }
+        rooms = [
+            {
+                "room": 105,
+                "floor": 1,
+                "type": "family",
+                "occupied_by": "Guest",
+                "clean": True,
+            },
+            {
+                "room": 305,
+                "floor": 3,
+                "type": "family",
+                "occupied_by": None,
+                "clean": True,
+            },
+        ]
+        bookings = {
+            "B1": booking,
+            "B2": {
+                "booking_id": "B2",
+                "room_type": "family",
+                "status": "expected",
+                "room": None,
+                "arrival_time": "19:50",
+                "comment": "My father uses a wheelchair.",
+            },
+        }
+        notices = {
+            "N1": {
+                "rooms": {"305"},
+                "moved": {"B1"},
+                "original_rooms": {"B1": "305"},
+                "end_minutes": 17 * 60,
+                "move_existing": True,
+            }
+        }
+
+        with patch.object(hotel_agent, "action") as action:
+            hotel_agent.move_notice_guests(
+                bookings,
                 rooms,
                 notices,
                 hotel_minutes=18 * 60,
