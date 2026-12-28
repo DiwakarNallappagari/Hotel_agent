@@ -354,7 +354,11 @@ def room_type_requirement(booking):
     elif re.search(
         r"\b(?:sister|brother|friend|partner|spouse|wife|husband|"
         r"girlfriend|boyfriend|mother|father|mom|dad|parent|colleague)"
-        r"\s+(?:is\s+)?joining(?:\s+me|\s+us)?\b|\bjoining\s+(?:me|us)\b",
+        r"\s+(?:is\s+)?joining(?:\s+me|\s+us)?\b|"
+        r"\bjoining\s+(?:me|us)\b|"
+        r"\b(?:partner|spouse|wife|husband|girlfriend|boyfriend)\b"
+        r".{0,35}\b(?:got|has|had)\s+(?:the\s+)?"
+        r"(?:days? off|time off|day off)\b",
         comment
     ):
         need = max(need, 2)
@@ -439,6 +443,13 @@ def choose_room(booking, rooms, blocked, exclude=None):
         )
         if parsed is not None:
             min_floor = parsed
+
+    if re.search(
+        r"\btop half of (?:the )?(?:building|hotel)\b|"
+        r"\bupper half of (?:the )?(?:building|hotel)\b",
+        comment
+    ):
+        min_floor = max(min_floor or 1, 3)
 
     above_match = re.search(
         rf"\b(?:above|higher than)\s+(?:the\s+)?"
@@ -843,6 +854,52 @@ def extract_notice_rooms(text):
             if 1 <= floor <= 4 and 1 <= unit <= 5:
                 rooms.add(str(num))
 
+    if not rooms:
+        constrained_floors = set()
+        above_floor = re.search(
+            rf"\b(?:above|higher than|over)\s+(?:the\s+)?"
+            rf"(?:floor\s*)?({FLOOR_TOKEN})(?:\s+floor)?\b",
+            lower
+        )
+        below_floor = re.search(
+            rf"\b(?:below|lower than|under)\s+(?:the\s+)?"
+            rf"(?:floor\s*)?({FLOOR_TOKEN})(?:\s+floor)?\b",
+            lower
+        )
+        if above_floor:
+            floor = floor_number(above_floor.group(1))
+            if floor is not None:
+                constrained_floors.update(range(floor + 1, 5))
+
+        if below_floor:
+            floor = floor_number(below_floor.group(1))
+            if floor is not None:
+                constrained_floors.update(range(1, floor))
+
+        if re.search(r"\b(?:above|higher than|over)\s+(?:that|this)\s+floor\b", lower):
+            relation = re.search(
+                r"\b(?:above|higher than|over)\s+(?:that|this)\s+floor\b",
+                lower
+            )
+            previous_floors = list(re.finditer(
+                rf"\bfloor\s*({FLOOR_TOKEN})\b|"
+                rf"\b({FLOOR_TOKEN})\s+floor\b",
+                lower[:relation.start()]
+            ))
+            if previous_floors:
+                previous = previous_floors[-1]
+                floor = floor_number(
+                    next(group for group in previous.groups() if group)
+                )
+                if floor is not None:
+                    constrained_floors.update(range(floor + 1, 5))
+
+        if constrained_floors:
+            for floor in constrained_floors:
+                for unit in range(1, 6):
+                    rooms.add(f"{floor}0{unit}")
+            return rooms
+
     all_floors = bool(re.search(
         r"\b(?:every|each|all)\s+floors?\b|"
         r"\bon all floors\b|"
@@ -989,7 +1046,12 @@ def handle_notice(data, notices, occurred_at=None):
         r"reassign\w*|clear(?:ed)?|keep\b.{0,20}\b(?:clear|free|vacant|empty)\b|"
         r"do not use|unusable|pipe|leak|flood|fumigat|"
         r"pest|paint|renov|inspect|reserv|block|unavailable|no guest|"
-        r"no new (?:guest|arrival)"
+        r"no new (?:guest|arrival|booking)|"
+        r"nobody new can be sent|no one new can be sent|"
+        r"(?:nobody|no one).{0,40}\b"
+        r"(?:can|may|should|cannot|can't|can not|must not|may not)\s+"
+        r"(?:stay|sleep|be housed)|"
+        r"need(?:s)? another room"
     )
 
     if not re.search(action_pattern, text, re.I):
@@ -1002,12 +1064,15 @@ def handle_notice(data, notices, occurred_at=None):
 
     no_new_only = bool(
         re.search(
-            r"no new (?:guest|arrival)|do not (?:put|assign) new",
+            r"no new (?:guest|arrival|booking)|"
+            r"nobody new can be sent|no one new can be sent|"
+            r"do not (?:put|assign) new",
             text,
             re.I
         )
         and not re.search(
-            r"move|relocat|transfer|reassign|vacat|empty|evacuat|clear|"
+            r"move|relocat|transfer|reassign|another room|vacat|empty|"
+            r"evacuat|clear|"
             r"out of (?:order|service)|"
             r"closed|shut|flood|leak|pipe|unusable|fumigat",
             text,

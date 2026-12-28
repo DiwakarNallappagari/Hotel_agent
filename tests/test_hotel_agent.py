@@ -239,6 +239,31 @@ class AssignmentTests(unittest.TestCase):
 
         self.assertEqual(selected["room"], 403)
 
+    def test_top_half_request_is_a_hard_floor_constraint(self):
+        booking = {
+            "room_type": "single",
+            "comment": "Top half of the building this time, please.",
+        }
+        rooms = [
+            {"room": 205, "floor": 2, "type": "single", "clean": True},
+            {"room": 301, "floor": 3, "type": "single", "clean": True},
+            {"room": 402, "floor": 4, "type": "single", "clean": True},
+        ]
+
+        self.assertEqual(hotel_agent.choose_room(booking, rooms, set())["room"], 301)
+
+    def test_partner_getting_days_off_requires_a_double_room(self):
+        booking = {
+            "room_type": "single",
+            "comment": "Booked for one but my partner got the days off too, hope that's ok!",
+        }
+        rooms = [
+            {"room": 301, "floor": 3, "type": "single", "clean": True},
+            {"room": 303, "floor": 3, "type": "double", "clean": True},
+        ]
+
+        self.assertEqual(hotel_agent.choose_room(booking, rooms, set())["room"], 303)
+
     def test_explicit_maximum_floor_is_a_hard_constraint(self):
         booking = {
             "room_type": "double",
@@ -492,6 +517,106 @@ class NoticeTests(unittest.TestCase):
             hotel_agent.extract_notice_rooms(text),
             {"102", "202", "302"},
         )
+
+    def test_fire_door_notice_blocks_floor_above_and_moves_all_occupants(self):
+        text = (
+            "The fire door on floor 3 is stuck. Until it is fixed tomorrow, "
+            "nobody can stay above that floor. Guests who are up there need "
+            "another room by 17:12, and nobody new can be sent there."
+        )
+        expected = {"401", "402", "403", "404", "405"}
+        self.assertEqual(hotel_agent.extract_notice_rooms(text), expected)
+
+        notices = {}
+        hotel_agent.handle_notice(
+            {"text": text},
+            notices,
+            occurred_at="14:12",
+        )
+        notice = next(iter(notices.values()))
+        self.assertEqual(notice["rooms"], expected)
+        self.assertTrue(notice["move_existing"])
+        self.assertEqual(
+            hotel_agent.blocked_rooms(notices, hotel_minutes=20 * 60),
+            expected,
+        )
+
+        bookings = {
+            "B1": {
+                "booking_id": "B1",
+                "guest": "Single",
+                "status": "in_house",
+                "room": 401,
+                "room_type": "single",
+            },
+            "B2": {
+                "booking_id": "B2",
+                "guest": "Double",
+                "status": "in_house",
+                "room": 403,
+                "room_type": "double",
+            },
+            "B3": {
+                "booking_id": "B3",
+                "guest": "Family",
+                "status": "in_house",
+                "room": 405,
+                "room_type": "family",
+            },
+        }
+        rooms = [
+            {
+                "room": floor * 100 + unit,
+                "floor": floor,
+                "type": (
+                    "single" if unit in (1, 2)
+                    else "double" if unit in (3, 4)
+                    else "family"
+                ),
+                "occupied_by": None,
+                "clean": True,
+            }
+            for floor in range(1, 5)
+            for unit in range(1, 6)
+        ]
+        for booking in bookings.values():
+            room = next(
+                room for room in rooms
+                if room["room"] == booking["room"]
+            )
+            room["occupied_by"] = booking["guest"]
+
+        def assign_guest(_path, body):
+            booking = bookings[body["booking_id"]]
+            old_room = next(
+                room for room in rooms
+                if room["room"] == booking["room"]
+            )
+            old_room["occupied_by"] = None
+            old_room["clean"] = False
+            new_room = next(
+                room for room in rooms
+                if room["room"] == body["room"]
+            )
+            new_room["occupied_by"] = booking["guest"]
+            return {"ok": True}
+
+        with (
+            patch.object(hotel_agent, "action", side_effect=assign_guest) as action,
+            patch.object(hotel_agent, "get_rooms", side_effect=lambda: rooms),
+        ):
+            hotel_agent.move_notice_guests(
+                bookings,
+                rooms,
+                notices,
+                hotel_minutes=15 * 60,
+            )
+
+        self.assertEqual(action.call_count, 3)
+        self.assertTrue(all(
+            int(booking["room"]) // 100 <= 3
+            for booking in bookings.values()
+        ))
 
     def test_full_day_notice_does_not_expire_after_its_deadline(self):
         text = (
